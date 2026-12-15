@@ -209,6 +209,14 @@
   }
 
   /* ---------- 提示 ---------- */
+  function errText(ex) {
+    const m = (ex && ex.message) || '';
+    if (!m || /failed to fetch|networkerror|load failed|abort/i.test(m)) {
+      return '网络连接失败，请检查网络后重试';
+    }
+    return m;
+  }
+
   function toast(msg) {
     if (typeof state.opts.toast === 'function') state.opts.toast(msg);
     else if (global.dispatchEvent) {
@@ -323,10 +331,16 @@
     state.user = res.user || null;
     writeAuth();
     renderButton();
-    await flush();
-    await merge(false);          // 登录这一刻做并集，只在此时弹提示
     state.settingsPulled = false;
-    await settingsPull(true);    // 接着用云端设置覆盖本机；云端没有就拿本机值当初始值
+    // 账号已登录成功：后续云端同步即便失败，也不能抛给调用方当成登录失败
+    try { await flush(); } catch (e) { /* 队列留在本机，下次再试 */ }
+    try {
+      await merge(false);        // 登录这一刻做并集，只在此时弹提示
+    } catch (e) {
+      if (e.code === 401) { onTokenInvalid(); return res; }
+      toast('云同步暂不可用：' + errText(e));
+    }
+    try { await settingsPull(true); } catch (e) { /* settingsPull 内部已兜底 */ }
     return res;
   }
 
@@ -480,19 +494,23 @@
       submitBtn.disabled = true;
       submitBtn.textContent = '处理中…';
       showErr('');
+      let ok = false;
       try {
         await submit(form.tab, e, p);
-        pwd.value = '';
-        hide();
-        renderButton();
-        toastSafe();
+        ok = true;
       } catch (ex) {
-        showErr(ex.message || '操作失败');
+        showErr(errText(ex) || '操作失败');
       } finally {
         state.busy = false;
         submitBtn.disabled = false;
-        setTab(form.tab);
+        // 这里不能调 setTab：它会隐藏错误提示，把刚报的错立刻抹掉
+        submitBtn.textContent = form.tab === 'login' ? '登录' : '注册并登录';
       }
+      if (!ok) return;
+      pwd.value = '';
+      hide();
+      renderButton();
+      toastSafe();
     }
 
     function toastSafe() { /* 提示由 merge() 统一发，这里不重复弹 */ }
